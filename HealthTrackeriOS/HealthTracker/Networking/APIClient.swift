@@ -202,6 +202,18 @@ struct APIEndpoint {
         )
     }
     
+    static func makeupCheckIn() -> APIEndpoint {
+        return APIEndpoint(path: "/checkins/makeup", method: .post)
+    }
+    
+    static func checkMakeupEligibility(date: String) -> APIEndpoint {
+        return APIEndpoint(path: "/checkins/makeup-eligibility/\(date)", method: .get)
+    }
+    
+    static func getCurrentStreak() -> APIEndpoint {
+        return APIEndpoint(path: "/checkins/streak", method: .get)
+    }
+    
     static func getExercises(page: Int = 1, limit: Int = 20) -> APIEndpoint {
         return APIEndpoint(
             path: "/exercises",

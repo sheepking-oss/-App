@@ -1,358 +1,572 @@
 const { Op } = require('sequelize');
 const { CheckInRecord, User, Goal, Achievement } = require('../models');
-const moment = require('moment');
+const dateUtils = require('../utils/dateUtils');
+const streakCalculator = require('../utils/streakCalculator');
 
-const checkStreakAndAchievements = async (userId, checkInDate) => {
-  const user = await User.findByPk(userId);
-  if (!user) return;
-
-  const today = moment(checkInDate).format('YYYY-MM-DD');
-  const yesterday = moment(checkInDate).subtract(1, 'day').format('YYYY-MM-DD');
-  
-  let newStreak = 1;
-  
-  if (user.lastCheckInDate === yesterday) {
-    newStreak = user.streak + 1;
-  } else if (user.lastCheckInDate !== today) {
-    newStreak = 1;
-  } else {
-    newStreak = user.streak;
-  }
-
-  const updateData = {
-    streak: newStreak,
-    totalCheckIns: user.totalCheckIns + 1,
-    lastCheckInDate: today,
-  };
-
-  if (newStreak > user.longestStreak) {
-    updateData.longestStreak = newStreak;
-  }
-
-  await user.update(updateData);
-
-  const achievementRules = [
-    { type: 'streak_7', days: 7, title: '周打卡达人', desc: '连续打卡7天' },
-    { type: 'streak_14', days: 14, title: '双周达人', desc: '连续打卡14天' },
-    { type: 'streak_30', days: 30, title: '月度达人', desc: '连续打卡30天' },
-    { type: 'streak_90', days: 90, title: '季度达人', desc: '连续打卡90天' },
-    { type: 'streak_365', days: 365, title: '年度达人', desc: '连续打卡365天' },
-    { type: 'total_100', days: 100, title: '百次打卡', desc: '累计打卡100次' },
-    { type: 'total_500', days: 500, title: '五百次达人', desc: '累计打卡500次' },
-    { type: 'first_checkin', days: 1, title: '首次打卡', desc: '完成首次打卡' },
-  ];
-
-  const newAchievements = [];
-
-  for (const rule of achievementRules) {
-    let shouldUnlock = false;
-    
-    if (rule.type.startsWith('streak_') && newStreak === rule.days) {
-      shouldUnlock = true;
-    } else if (rule.type.startsWith('total_') && updateData.totalCheckIns === rule.days) {
-      shouldUnlock = true;
-    } else if (rule.type === 'first_checkin' && updateData.totalCheckIns === 1) {
-      shouldUnlock = true;
+const validateCheckInDate = (checkInDate) => {
+    if (!checkInDate) {
+        return {
+            valid: true,
+            date: dateUtils.getTodayString(),
+            isToday: true,
+        };
     }
 
-    if (shouldUnlock) {
-      const existing = await Achievement.findOne({
-        where: { userId, achievementType: rule.type },
-      });
-
-      if (!existing) {
-        const achievement = await Achievement.create({
-          userId,
-          achievementType: rule.type,
-          title: rule.title,
-          description: rule.desc,
-          points: rule.days * 10,
-          isNew: true,
-        });
-        newAchievements.push(achievement);
-      }
+    if (!dateUtils.isDateValid(checkInDate)) {
+        return {
+            valid: false,
+            error: '日期格式无效，应为 YYYY-MM-DD',
+            code: 'INVALID_DATE_FORMAT',
+        };
     }
-  }
 
-  return newAchievements;
+    const today = dateUtils.getTodayString();
+    const isToday = dateUtils.isSameDay(checkInDate, today);
+    const isFuture = dateUtils.isDateAfter(checkInDate, today);
+
+    if (isFuture) {
+        return {
+            valid: false,
+            error: '不能打卡未来日期',
+            code: 'FUTURE_DATE',
+        };
+    }
+
+    return {
+        valid: true,
+        date: checkInDate,
+        isToday,
+        isPast: !isToday,
+    };
 };
 
 const createCheckIn = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const {
-      checkInDate,
-      checkInTime,
-      water,
-      weight,
-      steps,
-      sleepHours,
-      mood,
-      notes,
-      clientId,
-    } = req.body;
+    try {
+        const userId = req.user.id;
+        const {
+            checkInDate,
+            checkInTime,
+            water,
+            weight,
+            steps,
+            sleepHours,
+            mood,
+            notes,
+            clientId,
+        } = req.body;
 
-    const date = checkInDate || moment().format('YYYY-MM-DD');
-    const time = checkInTime || moment().format('HH:mm:ss');
+        const dateValidation = validateCheckInDate(checkInDate);
+        
+        if (!dateValidation.valid) {
+            return res.status(400).json({
+                success: false,
+                message: dateValidation.error,
+                error: dateValidation.code,
+            });
+        }
 
-    const existingRecord = await CheckInRecord.findOne({
-      where: { userId, checkInDate: date },
-    });
+        const targetDate = dateValidation.date;
+        const time = checkInTime || dateUtils.formatTime(new Date());
 
-    if (existingRecord) {
-      return res.status(409).json({
-        success: false,
-        message: '今日已打卡',
-        error: 'ALREADY_CHECKED_IN',
-      });
-    }
+        if (dateValidation.isPast) {
+            return res.status(400).json({
+                success: false,
+                message: '过去日期请使用补签功能',
+                error: 'USE_MAKEUP_API',
+                canMakeup: true,
+            });
+        }
 
-    if (clientId) {
-      const existingByClientId = await CheckInRecord.findOne({
-        where: { userId, clientId },
-      });
-      if (existingByClientId) {
-        return res.status(200).json({
-          success: true,
-          message: '打卡记录已存在',
-          data: { checkIn: existingByClientId, newAchievements: [] },
+        const existingRecord = await CheckInRecord.findOne({
+            where: { userId, checkInDate: targetDate },
         });
-      }
+
+        if (existingRecord) {
+            return res.status(409).json({
+                success: false,
+                message: '今日已打卡',
+                error: 'ALREADY_CHECKED_IN',
+                checkIn: existingRecord,
+            });
+        }
+
+        if (clientId) {
+            const existingByClientId = await CheckInRecord.findOne({
+                where: { userId, clientId },
+            });
+            if (existingByClientId) {
+                return res.status(200).json({
+                    success: true,
+                    message: '打卡记录已存在',
+                    data: { 
+                        checkIn: existingByClientId, 
+                        newAchievements: [],
+                        streakInfo: {
+                            currentStreak: req.user.streak || 0,
+                            longestStreak: req.user.longestStreak || 0,
+                        }
+                    },
+                });
+            }
+        }
+
+        const userGoals = await Goal.findAll({
+            where: { userId, isActive: true, isDaily: true },
+        });
+
+        const goalMap = {};
+        userGoals.forEach(goal => {
+            goalMap[goal.goalType] = goal.targetValue;
+        });
+
+        const checkInData = {
+            userId,
+            checkInDate: targetDate,
+            checkInTime: time,
+            water: water || 0,
+            waterCompleted: (water || 0) >= (goalMap.water || 2000),
+            weight,
+            steps: steps || 0,
+            stepsCompleted: (steps || 0) >= (goalMap.steps || 8000),
+            sleepHours: sleepHours || 0,
+            sleepCompleted: (sleepHours || 0) >= (goalMap.sleep || 8),
+            mood,
+            notes,
+            isSynced: true,
+            isMakeup: false,
+            clientId,
+        };
+
+        const checkIn = await CheckInRecord.create(checkInData);
+
+        const streakResult = await streakCalculator.updateUserStreakOnCheckIn(userId, targetDate);
+
+        const streakDisplay = streakCalculator.getStreakDisplayInfo(
+            streakResult.streakInfo.currentStreak,
+            streakResult.streakInfo.longestStreak
+        );
+
+        res.status(201).json({
+            success: true,
+            message: '打卡成功',
+            data: {
+                checkIn,
+                streakInfo: {
+                    currentStreak: streakResult.streakInfo.currentStreak,
+                    longestStreak: streakResult.streakInfo.longestStreak,
+                    display: streakDisplay,
+                },
+                newAchievements: streakResult.newAchievements || [],
+            },
+        });
+    } catch (error) {
+        console.error('打卡错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
     }
+};
 
-    const userGoals = await Goal.findAll({
-      where: { userId, isActive: true, isDaily: true },
-    });
+const makeupCheckIn = async (req, res) => {
+    try {
+        const userId = req.user.id;
+        const {
+            checkInDate,
+            checkInTime,
+            water,
+            weight,
+            steps,
+            sleepHours,
+            mood,
+            notes,
+            clientId,
+        } = req.body;
 
-    const goalMap = {};
-    userGoals.forEach(goal => {
-      goalMap[goal.goalType] = goal.targetValue;
-    });
+        if (!checkInDate) {
+            return res.status(400).json({
+                success: false,
+                message: '请指定补签日期',
+                error: 'MISSING_DATE',
+            });
+        }
 
-    const checkIn = await CheckInRecord.create({
-      userId,
-      checkInDate: date,
-      checkInTime: time,
-      water: water || 0,
-      waterCompleted: (water || 0) >= (goalMap.water || 2000),
-      weight,
-      steps: steps || 0,
-      stepsCompleted: (steps || 0) >= (goalMap.steps || 8000),
-      sleepHours: sleepHours || 0,
-      sleepCompleted: (sleepHours || 0) >= (goalMap.sleep || 8),
-      mood,
-      notes,
-      isSynced: true,
-      clientId,
-    });
+        if (!dateUtils.isDateValid(checkInDate)) {
+            return res.status(400).json({
+                success: false,
+                message: '日期格式无效，应为 YYYY-MM-DD',
+                error: 'INVALID_DATE_FORMAT',
+            });
+        }
 
-    const newAchievements = await checkStreakAndAchievements(userId, date);
+        const canMakeupResult = await streakCalculator.canMakeupCheckIn(userId, checkInDate);
 
-    res.status(201).json({
-      success: true,
-      message: '打卡成功',
-      data: {
-        checkIn,
-        newAchievements,
-      },
-    });
-  } catch (error) {
-    console.error('打卡错误:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误',
-      error: 'SERVER_ERROR',
-    });
-  }
+        if (!canMakeupResult.canMakeup) {
+            return res.status(400).json({
+                success: false,
+                message: canMakeupResult.reason,
+                error: canMakeupResult.code,
+                ...canMakeupResult,
+            });
+        }
+
+        const userGoals = await Goal.findAll({
+            where: { userId, isActive: true, isDaily: true },
+        });
+
+        const goalMap = {};
+        userGoals.forEach(goal => {
+            goalMap[goal.goalType] = goal.targetValue;
+        });
+
+        const checkInData = {
+            water: water || 0,
+            waterCompleted: (water || 0) >= (goalMap.water || 2000),
+            weight,
+            steps: steps || 0,
+            stepsCompleted: (steps || 0) >= (goalMap.steps || 8000),
+            sleepHours: sleepHours || 0,
+            sleepCompleted: (sleepHours || 0) >= (goalMap.sleep || 8),
+            mood,
+            notes,
+            isSynced: true,
+            clientId,
+        };
+
+        const result = await streakCalculator.processMakeupCheckIn(
+            userId,
+            checkInDate,
+            checkInData
+        );
+
+        if (!result.success) {
+            return res.status(400).json({
+                success: false,
+                message: result.reason,
+                error: result.code,
+            });
+        }
+
+        const streakDisplay = streakCalculator.getStreakDisplayInfo(
+            result.streakInfo.currentStreak,
+            result.streakInfo.longestStreak
+        );
+
+        res.status(201).json({
+            success: true,
+            message: '补签成功',
+            data: {
+                checkIn: result.checkIn,
+                isMakeup: true,
+                daysAgo: result.daysAgo,
+                streakInfo: {
+                    currentStreak: result.streakInfo.currentStreak,
+                    longestStreak: result.streakInfo.longestStreak,
+                    display: streakDisplay,
+                },
+                newAchievements: result.streakInfo.newAchievements || [],
+            },
+        });
+    } catch (error) {
+        console.error('补签错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
+    }
+};
+
+const checkMakeupEligibility = async (req, res) => {
+    try {
+        const userId = req.user.id;
+        const { date } = req.params;
+
+        if (!date) {
+            return res.status(400).json({
+                success: false,
+                message: '请指定日期',
+                error: 'MISSING_DATE',
+            });
+        }
+
+        if (!dateUtils.isDateValid(date)) {
+            return res.status(400).json({
+                success: false,
+                message: '日期格式无效，应为 YYYY-MM-DD',
+                error: 'INVALID_DATE_FORMAT',
+            });
+        }
+
+        const result = await streakCalculator.canMakeupCheckIn(userId, date);
+
+        res.status(200).json({
+            success: true,
+            data: result,
+        });
+    } catch (error) {
+        console.error('检查补签资格错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
+    }
+};
+
+const getCurrentStreak = async (req, res) => {
+    try {
+        const userId = req.user.id;
+
+        const streakData = await streakCalculator.calculateCurrentStreak(userId);
+
+        const streakDisplay = streakCalculator.getStreakDisplayInfo(
+            streakData.currentStreak,
+            streakData.longestStreak
+        );
+
+        res.status(200).json({
+            success: true,
+            data: {
+                currentStreak: streakData.currentStreak,
+                longestStreak: streakData.longestStreak,
+                lastCheckInDate: streakData.lastCheckInDate,
+                brokenAt: streakData.brokenAt,
+                display: streakDisplay,
+            },
+        });
+    } catch (error) {
+        console.error('获取连续打卡错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
+    }
 };
 
 const updateCheckIn = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { id } = req.params;
-    const updateData = req.body;
+    try {
+        const userId = req.user.id;
+        const { id } = req.params;
+        const updateData = req.body;
 
-    const checkIn = await CheckInRecord.findOne({
-      where: { id, userId },
-    });
+        const checkIn = await CheckInRecord.findOne({
+            where: { id, userId },
+        });
 
-    if (!checkIn) {
-      return res.status(404).json({
-        success: false,
-        message: '打卡记录不存在',
-        error: 'RECORD_NOT_FOUND',
-      });
+        if (!checkIn) {
+            return res.status(404).json({
+                success: false,
+                message: '打卡记录不存在',
+                error: 'RECORD_NOT_FOUND',
+            });
+        }
+
+        if (updateData.water !== undefined || updateData.steps !== undefined || updateData.sleepHours !== undefined) {
+            const userGoals = await Goal.findAll({
+                where: { userId, isActive: true, isDaily: true },
+            });
+
+            const goalMap = {};
+            userGoals.forEach(goal => {
+                goalMap[goal.goalType] = goal.targetValue;
+            });
+
+            if (updateData.water !== undefined) {
+                updateData.waterCompleted = updateData.water >= (goalMap.water || 2000);
+            }
+            if (updateData.steps !== undefined) {
+                updateData.stepsCompleted = updateData.steps >= (goalMap.steps || 8000);
+            }
+            if (updateData.sleepHours !== undefined) {
+                updateData.sleepCompleted = updateData.sleepHours >= (goalMap.sleep || 8);
+            }
+        }
+
+        delete updateData.id;
+        delete updateData.userId;
+        delete updateData.checkInDate;
+        delete updateData.isMakeup;
+        delete updateData.makeupAt;
+
+        await checkIn.update(updateData);
+
+        res.status(200).json({
+            success: true,
+            message: '更新成功',
+            data: { checkIn: { ...checkIn.toJSON(), ...updateData } },
+        });
+    } catch (error) {
+        console.error('更新打卡记录错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
     }
-
-    if (updateData.water !== undefined || updateData.steps !== undefined || updateData.sleepHours !== undefined) {
-      const userGoals = await Goal.findAll({
-        where: { userId, isActive: true, isDaily: true },
-      });
-
-      const goalMap = {};
-      userGoals.forEach(goal => {
-        goalMap[goal.goalType] = goal.targetValue;
-      });
-
-      if (updateData.water !== undefined) {
-        updateData.waterCompleted = updateData.water >= (goalMap.water || 2000);
-      }
-      if (updateData.steps !== undefined) {
-        updateData.stepsCompleted = updateData.steps >= (goalMap.steps || 8000);
-      }
-      if (updateData.sleepHours !== undefined) {
-        updateData.sleepCompleted = updateData.sleepHours >= (goalMap.sleep || 8);
-      }
-    }
-
-    delete updateData.id;
-    delete updateData.userId;
-    delete updateData.checkInDate;
-
-    await checkIn.update(updateData);
-
-    res.status(200).json({
-      success: true,
-      message: '更新成功',
-      data: { checkIn },
-    });
-  } catch (error) {
-    console.error('更新打卡记录错误:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误',
-      error: 'SERVER_ERROR',
-    });
-  }
 };
 
 const getCheckInByDate = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { date } = req.params;
+    try {
+        const userId = req.user.id;
+        const { date } = req.params;
 
-    const checkIn = await CheckInRecord.findOne({
-      where: { userId, checkInDate: date },
-    });
+        if (!dateUtils.isDateValid(date)) {
+            return res.status(400).json({
+                success: false,
+                message: '日期格式无效',
+                error: 'INVALID_DATE_FORMAT',
+            });
+        }
 
-    res.status(200).json({
-      success: true,
-      data: { checkIn },
-    });
-  } catch (error) {
-    console.error('获取打卡记录错误:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误',
-      error: 'SERVER_ERROR',
-    });
-  }
+        const checkIn = await CheckInRecord.findOne({
+            where: { userId, checkInDate: date },
+        });
+
+        res.status(200).json({
+            success: true,
+            data: { checkIn },
+        });
+    } catch (error) {
+        console.error('获取打卡记录错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
+    }
 };
 
 const getCheckInsByRange = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { startDate, endDate } = req.query;
+    try {
+        const userId = req.user.id;
+        const { startDate, endDate } = req.query;
 
-    if (!startDate || !endDate) {
-      return res.status(400).json({
-        success: false,
-        message: '请提供开始和结束日期',
-        error: 'MISSING_PARAMS',
-      });
+        if (!startDate || !endDate) {
+            return res.status(400).json({
+                success: false,
+                message: '请提供开始和结束日期',
+                error: 'MISSING_PARAMS',
+            });
+        }
+
+        if (!dateUtils.isDateValid(startDate) || !dateUtils.isDateValid(endDate)) {
+            return res.status(400).json({
+                success: false,
+                message: '日期格式无效',
+                error: 'INVALID_DATE_FORMAT',
+            });
+        }
+
+        const checkIns = await CheckInRecord.findAll({
+            where: {
+                userId,
+                checkInDate: {
+                    [Op.between]: [startDate, endDate],
+                },
+            },
+            order: [['checkInDate', 'ASC']],
+        });
+
+        res.status(200).json({
+            success: true,
+            data: { checkIns },
+        });
+    } catch (error) {
+        console.error('获取打卡记录范围错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
     }
-
-    const checkIns = await CheckInRecord.findAll({
-      where: {
-        userId,
-        checkInDate: {
-          [Op.between]: [startDate, endDate],
-        },
-      },
-      order: [['checkInDate', 'ASC']],
-    });
-
-    res.status(200).json({
-      success: true,
-      data: { checkIns },
-    });
-  } catch (error) {
-    console.error('获取打卡记录范围错误:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误',
-      error: 'SERVER_ERROR',
-    });
-  }
 };
 
 const getCalendarData = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { year, month } = req.query;
+    try {
+        const userId = req.user.id;
+        const { year, month } = req.query;
 
-    if (!year || !month) {
-      return res.status(400).json({
-        success: false,
-        message: '请提供年份和月份',
-        error: 'MISSING_PARAMS',
-      });
+        if (!year || !month) {
+            return res.status(400).json({
+                success: false,
+                message: '请提供年份和月份',
+                error: 'MISSING_PARAMS',
+            });
+        }
+
+        const monthDates = dateUtils.getMonthDates(parseInt(year), parseInt(month));
+        const startDate = monthDates[0];
+        const endDate = monthDates[monthDates.length - 1];
+
+        const checkIns = await CheckInRecord.findAll({
+            where: {
+                userId,
+                checkInDate: {
+                    [Op.between]: [startDate, endDate],
+                },
+            },
+            attributes: ['checkInDate', 'waterCompleted', 'stepsCompleted', 'sleepCompleted', 'isMakeup'],
+        });
+
+        const calendarData = {};
+        checkIns.forEach(checkIn => {
+            const completedCount = [checkIn.waterCompleted, checkIn.stepsCompleted, checkIn.sleepCompleted]
+                .filter(Boolean).length;
+            
+            let status = 'partial';
+            if (completedCount === 3) status = 'complete';
+            else if (completedCount === 0) status = 'incomplete';
+
+            calendarData[checkIn.checkInDate] = {
+                hasCheckIn: true,
+                status,
+                completedGoals: completedCount,
+                totalGoals: 3,
+                isMakeup: checkIn.isMakeup,
+            };
+        });
+
+        const today = dateUtils.getTodayString();
+        const makeupEligibleDates = [];
+        for (let i = 1; i <= 7; i++) {
+            const pastDate = dateUtils.subtractDays(today, i);
+            if (monthDates.includes(pastDate) && !calendarData[pastDate]) {
+                makeupEligibleDates.push(pastDate);
+            }
+        }
+
+        res.status(200).json({
+            success: true,
+            data: {
+                year: parseInt(year),
+                month: parseInt(month),
+                startDate,
+                endDate,
+                records: calendarData,
+                makeupEligibleDates,
+                today,
+            },
+        });
+    } catch (error) {
+        console.error('获取日历数据错误:', error);
+        res.status(500).json({
+            success: false,
+            message: '服务器错误',
+            error: 'SERVER_ERROR',
+        });
     }
-
-    const startDate = moment(`${year}-${month}-01`).format('YYYY-MM-DD');
-    const endDate = moment(startDate).endOf('month').format('YYYY-MM-DD');
-
-    const checkIns = await CheckInRecord.findAll({
-      where: {
-        userId,
-        checkInDate: {
-          [Op.between]: [startDate, endDate],
-        },
-      },
-      attributes: ['checkInDate', 'waterCompleted', 'stepsCompleted', 'sleepCompleted'],
-    });
-
-    const calendarData = {};
-    checkIns.forEach(checkIn => {
-      const completedCount = [checkIn.waterCompleted, checkIn.stepsCompleted, checkIn.sleepCompleted]
-        .filter(Boolean).length;
-      
-      let status = 'partial';
-      if (completedCount === 3) status = 'complete';
-      else if (completedCount === 0) status = 'incomplete';
-
-      calendarData[checkIn.checkInDate] = {
-        hasCheckIn: true,
-        status,
-        completedGoals: completedCount,
-        totalGoals: 3,
-      };
-    });
-
-    res.status(200).json({
-      success: true,
-      data: {
-        year: parseInt(year),
-        month: parseInt(month),
-        startDate,
-        endDate,
-        records: calendarData,
-      },
-    });
-  } catch (error) {
-    console.error('获取日历数据错误:', error);
-    res.status(500).json({
-      success: false,
-      message: '服务器错误',
-      error: 'SERVER_ERROR',
-    });
-  }
 };
 
 module.exports = {
-  createCheckIn,
-  updateCheckIn,
-  getCheckInByDate,
-  getCheckInsByRange,
-  getCalendarData,
+    createCheckIn,
+    makeupCheckIn,
+    checkMakeupEligibility,
+    getCurrentStreak,
+    updateCheckIn,
+    getCheckInByDate,
+    getCheckInsByRange,
+    getCalendarData,
 };
