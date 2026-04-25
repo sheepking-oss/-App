@@ -44,6 +44,8 @@ struct CheckInRecord: Codable, Identifiable {
     let notes: String?
     let isSynced: Bool
     let clientId: String?
+    let isMakeup: Bool
+    let makeupAt: Date?
     
     var date: Date {
         let formatter = DateFormatter()
@@ -63,7 +65,7 @@ struct CheckInRecord: Codable, Identifiable {
         case id, userId, checkInDate, checkInTime
         case water, waterCompleted, weight, steps, stepsCompleted
         case sleepHours, sleepCompleted, mood, notes
-        case isSynced, clientId
+        case isSynced, clientId, isMakeup, makeupAt
     }
 }
 
