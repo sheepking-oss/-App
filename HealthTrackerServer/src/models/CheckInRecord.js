@@ -83,6 +83,16 @@ CheckInRecord.init(
       allowNull: true,
       comment: '客户端生成的ID，用于同步去重',
     },
+    isMakeup: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      comment: '是否为补签记录',
+    },
+    makeupAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      comment: '补签时间',
+    },
     createdAt: {
       type: DataTypes.DATE,
       defaultValue: DataTypes.NOW,
