@@ -10,7 +10,11 @@ class Config:
     
     OUTPUT_DIR = os.getenv('OUTPUT_DIR', './reports')
     
+    ENABLE_SCHEDULED_ANALYSIS = os.getenv('ENABLE_SCHEDULED_ANALYSIS', 'false').lower() == 'true'
+    
     ANALYSIS_SCHEDULE = os.getenv('ANALYSIS_SCHEDULE', '0 0 * * 0')
+    
+    NOTE = '定时分析默认已禁用，健康分析已改为实时计算模式。通过服务端 API /api/v1/analytics/* 端点可以实时获取最新报告。'
     
     DEFAULT_WATER_GOAL = float(os.getenv('DEFAULT_WATER_GOAL', 2000))
     DEFAULT_STEPS_GOAL = int(os.getenv('DEFAULT_STEPS_GOAL', 8000))

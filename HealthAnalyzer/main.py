@@ -7,7 +7,6 @@ from config import config
 from data_fetcher import DataFetcher
 from health_analyzer import HealthAnalyzer
 from report_generator import ReportGenerator
-from scheduler import AnalysisScheduler
 
 logging.basicConfig(
     level=logging.INFO,
@@ -16,7 +15,20 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def run_single_analysis(user_id: str, output_formats: list = None):
+def print_welcome_message():
+    print("\n" + "=" * 60)
+    print("      健康趋势分析工具")
+    print("=" * 60)
+    print(f"\n  {config.NOTE}\n")
+    print("  服务端实时 API 端点:")
+    print("  - GET /api/v1/analytics/weekly?days=7      - 周报告")
+    print("  - GET /api/v1/analytics/custom             - 自定义范围报告")
+    print("  - GET /api/v1/analytics/monthly            - 月度报告")
+    print("  - GET /api/v1/analytics/realtime           - 实时统计")
+    print("" + "=" * 60 + "\n")
+
+
+def run_single_analysis(user_id: str, output_formats: list = None, days: int = 7):
     logger.info(f"开始执行单用户分析: {user_id}")
     
     data_fetcher = DataFetcher()
@@ -74,6 +86,11 @@ def run_single_analysis(user_id: str, output_formats: list = None):
 
 def run_batch_analysis(output_formats: list = None):
     logger.info("开始执行批量分析")
+    print("\n" + "=" * 60)
+    print("      批量健康分析 (手动模式)")
+    print("=" * 60)
+    print("\n  ⚠️  注意: 这将生成静态报告文件")
+    print("  ⚠️  推荐使用服务端实时 API 获取最新报告\n")
     
     data_fetcher = DataFetcher()
     analyzer = HealthAnalyzer()
@@ -127,64 +144,45 @@ def run_batch_analysis(output_formats: list = None):
         data_fetcher.close()
 
 
-def start_scheduler():
-    logger.info("启动定时分析服务")
-    print(f"\n{'=' * 60}")
-    print("      健康分析定时服务已启动")
-    print(f"{'=' * 60}")
-    print(f"\n调度规则: {config.ANALYSIS_SCHEDULE}")
-    print(f"输出目录: {config.OUTPUT_DIR}")
-    print(f"\n按 Ctrl+C 停止服务...\n")
-    
-    scheduler = AnalysisScheduler()
-    
-    try:
-        scheduler.start()
-        
-        while True:
-            try:
-                import time
-                time.sleep(1)
-            except KeyboardInterrupt:
-                print("\n收到停止信号...")
-                break
-    
-    except Exception as e:
-        logger.error(f"定时服务运行时出错: {str(e)}", exc_info=True)
-    finally:
-        scheduler.close()
-        print("定时分析服务已停止")
-
-
 def main():
     parser = argparse.ArgumentParser(
         description='健康趋势分析工具',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 使用示例:
-  python main.py --user <user_id>        分析指定用户
+  python main.py --user <user_id>        分析指定用户并生成静态报告
   python main.py --batch                   批量分析所有用户
-  python main.py --scheduler               启动定时分析服务
   python main.py --user <id> --formats json txt  指定输出格式
+
+重要提示:
+  - 定时分析功能默认已禁用
+  - 推荐使用服务端实时 API 获取最新报告
+  - 服务端 API: /api/v1/analytics/* 端点
+
+服务端实时 API 端点:
+  GET /api/v1/analytics/weekly?days=7      - 周报告
+  GET /api/v1/analytics/custom             - 自定义范围报告
+  GET /api/v1/analytics/monthly            - 月度报告
+  GET /api/v1/analytics/realtime           - 实时统计
         '''
     )
     
     parser.add_argument(
         '--user', '-u',
         type=str,
-        help='指定用户ID进行分析'
+        help='指定用户ID进行分析（生成静态报告文件）'
     )
     
     parser.add_argument(
         '--batch', '-b',
         action='store_true',
-        help='批量分析所有用户'
+        help='批量分析所有用户（生成静态报告文件）'
     )
     
     parser.add_argument(
         '--scheduler', '-s',
         action='store_true',
-        help='启动定时分析服务（每周日凌晨执行）'
+        help='(已弃用) 定时分析功能已禁用，请使用服务端实时 API'
     )
     
     parser.add_argument(
@@ -195,13 +193,38 @@ def main():
         help='输出格式（默认: json txt）'
     )
     
+    parser.add_argument(
+        '--days', '-d',
+        type=int,
+        default=7,
+        help='分析天数（默认: 7天）'
+    )
+    
     args = parser.parse_args()
     
-    if sum([bool(args.user), args.batch, args.scheduler]) != 1:
-        parser.error('必须且只能指定一个操作: --user, --batch, 或 --scheduler')
+    if args.scheduler:
+        print("\n" + "=" * 60)
+        print("  ⚠️  定时分析功能已弃用")
+        print("=" * 60)
+        print("\n  说明:")
+        print("  - 健康分析已改为实时计算模式")
+        print("  - 不再支持定时生成静态报告")
+        print("  - 请使用服务端实时 API 获取最新报告")
+        print("\n  服务端 API 端点:")
+        print("  - GET /api/v1/analytics/weekly?days=7")
+        print("  - GET /api/v1/analytics/custom")
+        print("  - GET /api/v1/analytics/monthly")
+        print("  - GET /api/v1/analytics/realtime")
+        print("" + "=" * 60 + "\n")
+        sys.exit(0)
+    
+    if sum([bool(args.user), args.batch]) == 0:
+        print_welcome_message()
+        parser.print_help()
+        sys.exit(0)
     
     if args.user:
-        result = run_single_analysis(args.user, args.formats)
+        result = run_single_analysis(args.user, args.formats, args.days)
         if result:
             print("\n✓ 分析完成")
             sys.exit(0)
@@ -217,10 +240,6 @@ def main():
         else:
             print("\n✗ 没有生成任何报告")
             sys.exit(1)
-    
-    elif args.scheduler:
-        start_scheduler()
-        sys.exit(0)
 
 
 if __name__ == '__main__':
