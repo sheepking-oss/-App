@@ -1,6 +1,7 @@
 import logging
-import sys
 from datetime import datetime
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 from typing import Optional
 
 from config import config
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 class AnalysisScheduler:
     def __init__(self):
+        self.scheduler = BackgroundScheduler()
         self.data_fetcher = DataFetcher()
         self.analyzer = HealthAnalyzer()
         self.report_generator = ReportGenerator()
@@ -73,49 +75,45 @@ class AnalysisScheduler:
             logger.error(f"批量分析时出错: {str(e)}", exc_info=True)
             return []
     
-    def close(self):
-        self.data_fetcher.close()
-
-
-def check_scheduled_analysis_enabled():
-    if not config.ENABLE_SCHEDULED_ANALYSIS:
-        print("\n" + "=" * 60)
-        print("  ⚠️  定时分析功能已被禁用")
-        print("=" * 60)
-        print("\n  说明:")
-        print("  - 健康分析已改为实时计算模式")
-        print("  - 用户查看报告时会实时从数据库获取最新数据")
-        print("  - 修改记录后，分析结果会立即同步更新")
-        print("\n  服务端 API 端点:")
-        print("  - GET /api/v1/analytics/weekly?days=7      - 周报告")
-        print("  - GET /api/v1/analytics/custom             - 自定义范围报告")
-        print("  - GET /api/v1/analytics/monthly            - 月度报告")
-        print("  - GET /api/v1/analytics/realtime           - 实时统计")
-        print("\n  如需启用定时分析 (不推荐):")
-        print("  - 设置环境变量 ENABLE_SCHEDULED_ANALYSIS=true")
-        print("" + "=" * 60 + "\n")
-        return False
-    return True
-
-
-def run_batch_analysis():
-    print("\n" + "=" * 60)
-    print("  📊  批量健康分析 (手动模式)")
-    print("=" * 60 + "\n")
-    print("  ⚠️  注意: 这将生成静态报告文件")
-    print("  ⚠️  推荐使用服务端实时 API 获取最新报告\n")
+    def scheduled_analysis(self):
+        logger.info("执行定时分析任务")
+        results = self.analyze_all_users()
+        logger.info(f"定时任务完成，共生成 {len(results)} 份报告")
     
-    scheduler = AnalysisScheduler()
-    try:
-        results = scheduler.analyze_all_users()
-        print(f"\n  完成! 共生成 {len(results)} 份报告")
-        return results
-    finally:
-        scheduler.close()
-
-
-if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == '--batch':
-        run_batch_analysis()
-    else:
-        check_scheduled_analysis_enabled()
+    def start(self):
+        schedule = config.ANALYSIS_SCHEDULE
+        logger.info(f"启动定时分析任务，调度规则: {schedule}")
+        
+        try:
+            minute, hour, day, month, day_of_week = schedule.split()
+            
+            trigger = CronTrigger(
+                minute=minute,
+                hour=hour,
+                day=day,
+                month=month,
+                day_of_week=day_of_week
+            )
+            
+            self.scheduler.add_job(
+                self.scheduled_analysis,
+                trigger=trigger,
+                id='weekly_health_analysis',
+                name='每周健康分析',
+                replace_existing=True
+            )
+            
+            self.scheduler.start()
+            logger.info("定时分析任务已启动")
+            
+        except Exception as e:
+            logger.error(f"启动定时任务时出错: {str(e)}", exc_info=True)
+    
+    def stop(self):
+        logger.info("停止定时分析任务")
+        if self.scheduler.running:
+            self.scheduler.shutdown()
+    
+    def close(self):
+        self.stop()
+        self.data_fetcher.close()

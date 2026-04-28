@@ -11,7 +11,6 @@ const goalRoutes = require('./routes/goalRoutes');
 const reminderRoutes = require('./routes/reminderRoutes');
 const achievementRoutes = require('./routes/achievementRoutes');
 const syncRoutes = require('./routes/syncRoutes');
-const analyticsRoutes = require('./routes/analyticsRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -32,7 +31,6 @@ app.use('/api/v1/goals', goalRoutes);
 app.use('/api/v1/reminders', reminderRoutes);
 app.use('/api/v1/achievements', achievementRoutes);
 app.use('/api/v1/sync', syncRoutes);
-app.use('/api/v1/analytics', analyticsRoutes);
 
 app.get('/health', (req, res) => {
   res.json({
@@ -55,15 +53,7 @@ app.get('/', (req, res) => {
       reminders: '/api/v1/reminders',
       achievements: '/api/v1/achievements',
       sync: '/api/v1/sync',
-      analytics: '/api/v1/analytics',
     },
-    analytics_endpoints: {
-      weekly_report: 'GET /api/v1/analytics/weekly?days=7',
-      custom_report: 'GET /api/v1/analytics/custom?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD',
-      monthly_report: 'GET /api/v1/analytics/monthly?year=2024&month=4',
-      realtime_stats: 'GET /api/v1/analytics/realtime',
-    },
-    note: '健康分析已改为实时计算，每次请求都会从数据库获取最新数据'
   });
 });
 
